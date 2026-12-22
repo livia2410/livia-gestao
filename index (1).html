@@ -1,0 +1,151 @@
+<!doctype html>
+<html lang="pt-BR"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Livia perfumaria — Gestão</title>
+<style>
+:root{--bg:#fbf7f9;--card:#fff;--ink:#2b1823;--line:#e8d9e1;--ac:#8e2459}
+@media(prefers-color-scheme:dark){:root{--bg:#1d1219;--card:#2a1b24;--ink:#f6eaf0;--line:#493040;--ac:#e58ab5}}
+*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--ink);font:15px/1.5 system-ui,sans-serif}
+header,main{max-width:960px;margin:auto;padding:12px 16px}h1{font:600 26px Georgia,serif;color:var(--ac);margin:4px 0}
+button,input,select{font:inherit;color:inherit;background:var(--card);border:1px solid var(--line);border-radius:6px;padding:7px 10px}
+button{cursor:pointer}button.on,form button{background:var(--ac);color:var(--bg)}
+section,details{background:var(--card);border:1px solid var(--line);border-radius:8px;padding:12px;margin-bottom:12px}
+summary,h2{font-size:17px;font-weight:600;margin:0;cursor:pointer}
+.g{display:grid;grid-template-columns:repeat(auto-fill,minmax(170px,1fr));gap:8px;margin:8px 0}
+label{display:grid;font-size:13px}.n b{display:block;font-size:20px}
+.t{overflow-x:auto}table{border-collapse:collapse;width:100%;font-size:14px}td,th{border-bottom:1px solid var(--line);padding:6px;text-align:left;white-space:nowrap}
+.banner{background:#fef3c7;color:#92400e;padding:8px 12px;border-radius:6px;font-weight:600;margin:6px 0}
+#msg{color:var(--ac);font-weight:600}
+</style></head><body>
+<header><h1>Livia perfumaria</h1>
+<button data-tab="fin">Financeiro</button> <button data-tab="est">Estoque</button> <button id="mode"></button> <button id="wipe"></button> <button id="undo">Desfazer último</button> <button id="exp">Baixar backup</button> <label>Restaurar backup <input type="file" id="imp" accept=".json"></label><div id="ban"></div><div id="msg" role="status"></div></header>
+<main id="app"></main>
+<script>
+const MODE=(()=>{try{return localStorage.getItem('livia-mode')==='teste'?'teste':'real'}catch(e){return'real'}})(),KEY=MODE=='teste'?'livia-v1-teste':'livia-v1';let D={products:[],purchases:[],sales:[],moves:[],clients:[]},prev=null,tab='fin';
+try{D=JSON.parse(localStorage.getItem(KEY))||D}catch(e){}
+const id=()=>Date.now().toString(36)+Math.random().toString(36).slice(2,7);
+const hoje=()=>new Date().toLocaleDateString('sv');
+const c=v=>Math.round(Number(v||0)*100);
+const R=v=>(v/100).toLocaleString('pt-BR',{style:'currency',currency:'BRL'});
+const dt=d=>d?d.split('-').reverse().join('/'):'-';
+const h=s=>String(s??'').replace(/[&<>"]/g,x=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[x]));
+const sum=(a,f)=>a.reduce((s,x)=>s+f(x),0);
+D.uses=D.uses||[];let sub='prod',draft=null;
+const cats=()=>[...new Set([...(D.cats||[]),...D.products.map(p=>p.cat)].filter(Boolean))].sort();
+function take(pid,qty){need(Number.isInteger(qty)&&qty>0&&qty<=stock(pid),'Quantidade inválida ou maior que o estoque.');
+ let left=qty,cost=0;const lots=[];
+ D.purchases.filter(b=>b.pid==pid).sort((a,b)=>a.date.localeCompare(b.date)).forEach(b=>{const n=Math.min(left,b.qty-b.used);if(!n)return;
+  const v=Math.round(b.total*(b.used+n)/b.qty)-Math.round(b.total*b.used/b.qty);b.used+=n;left-=n;cost+=v;lots.push({bid:b.id,n,v})});
+ return{cost,lots}}
+const P=i=>D.products.find(p=>p.id==i)||{},C=i=>D.clients.find(p=>p.id==i)||{};
+const stock=p=>sum(D.purchases.filter(b=>b.pid==p),b=>b.qty-b.used);
+const paid=x=>sum(x.pays,p=>p.v),due=x=>x.total-paid(x);
+const msg=t=>document.getElementById('msg').textContent=t;
+function save(){try{localStorage.setItem(KEY,JSON.stringify(D))}catch(e){msg('Não foi possível salvar neste navegador. Baixe o arquivo e abra no Chrome, ou baixe um backup.')}}
+function change(fn){const old=JSON.stringify(D);try{fn();prev=old;save();render();msg('Salvo.')}catch(e){D=JSON.parse(old);msg(e.message)}}
+const need=(ok,t)=>{if(!ok)throw Error(t)};
+
+const input=(n,l,t='text',v='',x='')=>`<label>${l}<input name="${n}" type="${t}" value="${v}" ${t=='number'?'min="0" step="'+(n=='qty'?1:0.01)+'"':''} ${x}></label>`;
+const select=(n,l,o)=>`<label>${l}<select name="${n}">${o.map(([v,t])=>`<option value="${h(v)}">${h(t)}</option>`).join('')}</select></label>`;
+const methods=['Pix','Dinheiro','Cartão'].map(x=>[x,x]);
+const form=(k,title,body,btn)=>`<details id="${k}"><summary>${title}</summary><form data-f="${k}"><div class="g">${body}</div><button>${btn}</button></form></details>`;
+const table=(title,head,rows)=>`<section><h2>${title}</h2><div class="t">${rows.length?`<table><tr>${head.map(x=>`<th>${x}</th>`).join('')}</tr>${rows.map(r=>`<tr>${r.map(x=>`<td>${x}</td>`).join('')}</tr>`).join('')}</table>`:'<p>Nada registrado ainda.</p>'}</div></section>`;
+const cards=a=>`<section class="g">${a.map(([l,v])=>`<div class="n">${l}<b>${v}</b></div>`).join('')}</section>`;
+const status=s=>due(s)==0?'PAGO':(s.due&&s.due<hoje()?'VENCIDO':paid(s)?'PARCIAL':'PENDENTE');
+
+function totals(){
+ const receipts=D.sales.flatMap(s=>s.pays),outs=D.purchases.flatMap(b=>b.pays);
+ const mv=t=>sum(D.moves.filter(m=>m.type==t),m=>m.v);
+ const cash=mv('inicial')+sum(receipts,p=>p.v)-sum(outs,p=>p.v)-mv('despesa')-mv('retirada');
+ const ev=[...D.sales.flatMap(s=>s.pays.map(p=>[p.date,s.total?Math.round(s.cost*p.v/s.total):0])),...outs.map(p=>[p.date,-p.v])].sort((a,b)=>a[0].localeCompare(b[0])||b[1]-a[1]);
+ const reserve=ev.reduce((r,e)=>Math.max(0,r+e[1]),0),pay=sum(D.purchases,due),lim=new Date(Date.now()+2592e6).toLocaleDateString('sv'),pay30=sum(D.purchases.filter(b=>!b.due||b.due<=lim),due),gross=sum(D.sales,s=>s.total-s.cost);
+ return{cash,reserve,pay,gross,net:gross-mv('despesa'),own:sum(D.uses||[],u=>u.cost),disc:sum(D.sales,s=>s.qty*s.unit-s.total),rec:sum(D.sales,due),in:sum(receipts,p=>p.v),out:sum(outs,p=>p.v)+mv('despesa'),ret:mv('retirada'),free:Math.max(0,cash-reserve-pay30)}
+}
+function fin(){
+ const T=totals(),open=D.sales.filter(due),week=new Date(Date.now()+6048e5).toLocaleDateString('sv');
+ const fiado=D.sales.filter(s=>s.fiado),debtors=D.clients.filter(k=>fiado.some(s=>s.cid==k.id));
+ return cards([['Saldo em caixa',R(T.cash)],['Posso gastar (já tirando contas até 30 dias)',R(T.free)],['Reserva p/ reposição',R(T.reserve)],['A receber',R(T.rec)],['A pagar',R(T.pay)],['Lucro bruto',R(T.gross)],['Lucro líquido',R(T.net)],['Entradas recebidas',R(T.in)],['Saídas pagas',R(T.out)],['Retiradas pessoais',R(T.ret)],['Uso próprio (fora do lucro)',R(T.own)],['Descontos dados',R(T.disc)]])
+ +form('sale','Nova venda',input('client','Cliente','text','','list="cl" required')+input('phone','Telefone com DDD (opcional)','tel')+`<datalist id="cl">${D.clients.map(k=>`<option value="${h(k.name)}">`).join('')}</datalist>`+select('pid','Produto',D.products.map(p=>[p.id,`${p.name} (${stock(p.id)} un. · ${R(p.price)})`]))+input('qty','Quantidade','number',1,'required')+input('unit','Valor unitário (vazio = preço de venda)','number')+input('disc','Desconto (R$)','number')+input('date','Data','date',hoje(),'required')+input('got','Recebido agora (vazio = tudo; 0 = fiado)','number')+select('m','Forma',methods)+input('due','Vencimento do fiado','date')+input('obs','Observações'),'Registrar venda')
+ +form('pay','Receber de cliente',select('sid','Dívida',open.map(s=>[s.id,`${C(s.cid).name} · ${dt(s.date)} · deve ${R(due(s))}`]))+input('v','Valor','number','','required')+select('m','Forma',methods)+input('date','Data','date',hoje(),'required'),'Registrar recebimento')
+ +form('move','Saldo inicial, despesa ou retirada',select('type','Tipo',[['despesa','Despesa'],['retirada','Retirada pessoal'],['inicial','Saldo inicial']])+input('v','Valor','number','','required')+input('date','Data','date',hoje(),'required')+input('obs','Descrição'),'Registrar')
+ +cards([['Clientes com pendência',new Set(open.map(s=>s.cid)).size],['Recebido de dívidas',R(sum(fiado,s=>sum(s.pays.filter(p=>!p.first),p=>p.v)))],['Vencido',R(sum(open.filter(s=>s.due&&s.due<hoje()),due))],['Vence em 7 dias',R(sum(open.filter(s=>s.due>=hoje()&&s.due<=week),due))]])
+ +table('Clientes fiado',['Cliente','Comprou fiado','Já pagou','Deve','Datas','Situação','Cobrar'],debtors.map(k=>{const a=fiado.filter(s=>s.cid==k.id),d=sum(a,due);return[h(k.name),R(sum(a,s=>s.total)),R(sum(a,paid)),R(d),a.map(s=>dt(s.date)).join(', '),d?(a.some(s=>status(s)=='VENCIDO')?'VENCIDO':'EM ABERTO'):'PAGO',d&&k.phone?`<a target="_blank" rel="noopener" href="https://wa.me/${k.phone.length<=11?'55':''}${k.phone}?text=${encodeURIComponent('Olá, '+k.name+'! Passando para lembrar do valor de '+R(d)+' da sua compra na Livia perfumaria. Qualquer dúvida, é só falar!')}">WhatsApp</a>`:'-']}))
+ +table('Vendas',['Data','Cliente','Produto','Qtd','Total','Lucro','Falta','Vence','Status','Obs'],D.sales.map(s=>[dt(s.date),h(C(s.cid).name),h(P(s.pid).name),s.qty,R(s.total),R(s.total-s.cost),R(due(s)),dt(s.due),status(s),h(s.obs)]))
+ +table('Recebimentos',['Data','Cliente','Valor','Forma'],D.sales.flatMap(s=>s.pays.map(p=>[p.date,[dt(p.date),h(C(s.cid).name),R(p.v),p.m]])).sort((a,b)=>b[0].localeCompare(a[0])).map(x=>x[1]))
+ +table('Outras movimentações',['Data','Tipo','Valor','Descrição'],D.moves.map(m=>[dt(m.date),m.type,R(m.v),h(m.obs)]))
+}
+function extra(){
+ const d=D.sales.filter(s=>s.qty*s.unit>s.total);
+ return form('use','Tirar produto para mim',select('pid','Produto',D.products.map(p=>[p.id,`${p.name} (${stock(p.id)} un.)`]))+input('qty','Quantidade','number',1,'required')+input('date','Data','date',hoje(),'required')+input('obs','Observações'),'Registrar uso próprio')
+ +table('Meus produtos retirados',['Data','Produto','Qtd','Custo','Obs'],(D.uses||[]).map(u=>[dt(u.date),h(P(u.pid).name),u.qty,R(u.cost),h(u.obs)]))
+ +table('Descontos para clientes',['Data','Cliente','Produto','Preço cheio','Desconto','Pagou/vai pagar','Lucro'],d.map(s=>[dt(s.date),h(C(s.cid).name),h(P(s.pid).name),R(s.qty*s.unit),R(s.qty*s.unit-s.total),R(s.total),R(s.total-s.cost)]))
+}
+function review(){
+ if(!draft)return '';
+ const row=(x,i)=>`<div class="g">${input('name'+i,'Produto (apague o nome para ignorar)','text',h(x.name))}${input('cat'+i,'Categoria','text',h(x.cat),'list="cats"')}${input('qty'+i,'Quantidade','number',+x.qty||1)}${input('unit'+i,'Custo unitário','number',+x.unit||0)}${input('price'+i,'Preço de venda','number')}</div><hr>`;
+ return `<section><h2>Confira antes de salvar</h2><form data-f="conf"><div class="g">${input('sup','Fornecedor','text',h(draft.sup),'required')}${input('date','Data','date',h(draft.date||hoje()),'required')}${input('freight','Frete total','number',+draft.freight||0)}${input('other','Outros custos (negativo se desconto)','text',+draft.other||0)}${select('m','Pagamento',[...methods,['A prazo','A prazo (ainda não paguei)']])}${input('pdue','Vencimento (se a prazo)','date')}</div>${draft.items.map(row).join('')}<button>Salvar compra</button></form></section>`}
+async function readPdf(el){
+ const file=el.elements.pdf.files[0],typed=el.elements.key.value.trim();let key=typed;
+ try{key=typed||localStorage.getItem('livia-api')||'';if(typed)localStorage.setItem('livia-api',typed)}catch(e){}
+ if(!key||!file)return msg('Escolha o PDF e informe a chave da API.');
+ msg('Lendo o PDF, aguarde...');
+ try{
+  const data=await new Promise((ok,no)=>{const f=new FileReader();f.onload=()=>ok(f.result.split(',')[1]);f.onerror=no;f.readAsDataURL(file)});
+  const res=await fetch('https://api.anthropic.com/v1/messages',{method:'POST',headers:{'content-type':'application/json','x-api-key':key,'anthropic-version':'2023-06-01','anthropic-dangerous-direct-browser-access':'true'},
+   body:JSON.stringify({model:'claude-haiku-5-5',max_tokens:8000,messages:[{role:'user',content:[{type:'document',source:{type:'base64',media_type:'application/pdf',data}},{type:'text',text:'Este é um PDF de compra de perfumaria e maquiagem. Responda só com JSON: {"sup":"","date":"AAAA-MM-DD","freight":0,"other":0,"items":[{"name":"","cat":"","qty":1,"unit":0}]}. unit é o custo unitário em reais; other são outros custos (negativo se desconto). Não invente itens nem valores. Use estas categorias quando servirem, ou crie curtas: '+cats().join(', ')}]}]})});
+  const j=await res.json();if(!res.ok)throw Error(j.error?.message||res.status);
+  if(j.stop_reason=='max_tokens')throw Error('PDF grande demais; divida em partes.');
+  const t=j.content.map(x=>x.text||'').join('');const out=JSON.parse(t.slice(t.indexOf('{'),t.lastIndexOf('}')+1));
+  need(out.items?.length,'Nenhum produto encontrado.');draft=out;tab='est';sub='prod';render();msg('Confira os itens e valores antes de salvar.');
+ }catch(e){msg('Não consegui ler: '+e.message)}
+}
+function est(){
+ const nav=`<p><button data-sub="prod">Produtos e compras</button> <button data-sub="extra">Uso próprio e descontos</button></p>`;
+ if(sub=='extra')return nav+extra();
+ const open=D.purchases.filter(due);
+ return `<datalist id="cats">${cats().map(x=>`<option value="${h(x)}">`).join('')}</datalist>`+nav+form('ai','Importar compra por PDF (IA)','<label>PDF da compra<input type="file" name="pdf" accept="application/pdf"></label>'+input('key','Chave da API (só na primeira vez)','password'),'Ler PDF')+review()
+ +form('prodm','Cadastrar ou editar produto à mão',input('name','Nome','text','','required')+input('cat','Categoria','text','','list="cats"')+input('code','Código')+input('price','Preço de venda','number'),'Salvar produto')
+ +form('cat','Criar categoria',input('name','Nome da categoria','text','','required'),'Criar categoria')
+ +`<p>Categorias: ${h(cats().join(', '))||'nenhuma ainda'}</p>`+form('buy','Nova compra',input('sup','Fornecedor','text','','required')+input('date','Data','date',hoje(),'required')+input('name','Produto','text','','list="pl" required')+`<datalist id="pl">${D.products.map(p=>`<option value="${h(p.name)}">`).join('')}</datalist>`+input('cat','Categoria','text','','list="cats"')+input('code','Código')+input('qty','Quantidade','number','','required')+input('unit','Custo unitário','number','','required')+input('freight','Frete','number')+input('other','Outros custos','number')+input('price','Preço de venda','number')+select('m','Pagamento',[...methods,['A prazo','A prazo (ainda não paguei)']])+input('pdue','Vencimento (se a prazo)','date'),'Registrar compra')
+ +form('sup','Pagar fornecedor',select('bid','Compra',open.map(b=>[b.id,`${b.sup} · ${P(b.pid).name} · falta ${R(due(b))}`]))+input('v','Valor','number','','required')+select('m','Forma',methods)+input('date','Data','date',hoje(),'required'),'Registrar pagamento')
+ +table('Produtos',['Código','Nome','Categoria','Disponível','Custo médio','Venda','Margem','Vendidos'],D.products.map(p=>{const q=stock(p.id),cost=q?sum(D.purchases.filter(b=>b.pid==p.id),b=>b.total*(b.qty-b.used)/b.qty)/q:0;return[h(p.code||p.id),h(p.name),h(p.cat),q,q?R(cost):'-',R(p.price),q&&p.price?Math.round((1-cost/p.price)*100)+'%':'-',sum(D.sales.filter(s=>s.pid==p.id),s=>s.qty)]}))
+ +table('Histórico de compras (lotes)',['Data','Fornecedor','Produto','Qtd','Restam','Custo un.','Total','Falta pagar','Forma'],D.purchases.map(b=>[dt(b.date),h(b.sup),h(P(b.pid).name),b.qty,b.qty-b.used,R(b.total/b.qty),R(b.total),R(due(b)),b.m]))
+}
+function render(){document.getElementById('app').innerHTML=tab=='fin'?fin():est();document.querySelectorAll('[data-sub]').forEach(b=>{b.className=b.dataset.sub==sub?'on':'';b.onclick=()=>{sub=b.dataset.sub;render()}});document.querySelectorAll('[data-tab]').forEach(b=>b.className=b.dataset.tab==tab?'on':'')}
+
+function addPay(x,f){const v=c(f.v);need(v>0&&v<=due(x),'O valor deve ser maior que zero e até o saldo devedor.');
+ need(!x.pays.some(p=>p.v==v&&p.date==f.date&&p.m==f.m),'Já existe um pagamento igual (valor, data e forma). Se for outro de verdade, registre os dois somados ou confira a data.');
+ x.pays.push({v,m:f.m,date:f.date})}
+const actions={
+ buy(f){const qty=+f.qty,name=f.name.trim();need(name&&Number.isInteger(qty)&&qty>0,'Informe o produto e uma quantidade inteira.');
+  let p=D.products.find(p=>p.name.toLowerCase()==name.toLowerCase());if(!p)D.products.push(p={id:id(),name,cat:'',code:'',price:0});
+  if(f.cat)p.cat=f.cat;if(f.code)p.code=f.code;if(f.price)p.price=c(f.price);
+  const total=qty*c(f.unit)+c(f.freight)+c(f.other);
+  D.purchases.push({id:id(),pid:p.id,sup:f.sup,date:f.date,due:f.pdue||'',qty,used:0,total,m:f.m,pays:f.m=='A prazo'?[]:[{v:total,m:f.m,date:f.date}]})},
+ sale(f){const p=P(f.pid),qty=+f.qty,name=f.client.trim();need(p.id,'Cadastre uma compra antes de vender.');need(name,'Informe o cliente.');
+  need(Number.isInteger(qty)&&qty>0&&qty<=stock(p.id),'Quantidade inválida ou maior que o estoque.');
+  const unit=f.unit?c(f.unit):p.price,total=qty*unit-c(f.disc);need(total>0,'O total precisa ser maior que zero.');
+  const got=f.got===''?total:c(f.got);need(got<=total,'Recebido maior que o total.');
+  const{cost,lots}=take(p.id,qty);
+  let k=D.clients.find(k=>k.name.toLowerCase()==name.toLowerCase());if(!k)D.clients.push(k={id:id(),name});if(f.phone)k.phone=f.phone.replace(/\D/g,'');
+  D.sales.push({id:id(),cid:k.id,pid:p.id,qty,unit,total,cost,lots,date:f.date,due:got<total?f.due:'',fiado:got<total,obs:f.obs,pays:got?[{v:got,m:f.m,date:f.date,first:true}]:[]})},
+ use(f){need(P(f.pid).id,'Cadastre uma compra primeiro.');const qty=+f.qty;D.uses=D.uses||[];D.uses.push({id:id(),pid:f.pid,qty,date:f.date,obs:f.obs,...take(f.pid,qty)})},
+ cat(f){const n=f.name.trim();need(n,'Informe o nome.');D.cats=D.cats||[];if(!cats().includes(n))D.cats.push(n)},
+ prodm(f){const name=f.name.trim();need(name,'Informe o nome.');let p=D.products.find(p=>p.name.toLowerCase()==name.toLowerCase());if(!p)D.products.push(p={id:id(),name,cat:'',code:'',price:0});if(f.cat)p.cat=f.cat.trim();if(f.code)p.code=f.code;if(f.price)p.price=c(f.price)},
+ conf(f){const it=draft.items.map((x,i)=>({name:f['name'+i].trim(),cat:f['cat'+i].trim(),qty:+f['qty'+i],unit:f['unit'+i],price:f['price'+i]})).filter(x=>x.name);need(it.length,'Nenhum item.');
+  const extra=c(f.freight)+c(f.other),base=sum(it,x=>x.qty*c(x.unit));need(base>0,'Confira quantidades e custos.');let left=extra;
+  it.forEach((x,i)=>{const share=i==it.length-1?left:Math.round(extra*x.qty*c(x.unit)/base);left-=share;actions.buy({...x,sup:f.sup,date:f.date,m:f.m,pdue:f.pdue,freight:share/100,other:0,code:''})})},
+ pay(f){const s=D.sales.find(s=>s.id==f.sid);need(s,'Não há dívida selecionada.');addPay(s,f)},
+ sup(f){const b=D.purchases.find(b=>b.id==f.bid);need(b,'Não há compra pendente.');addPay(b,f)},
+ move(f){need(c(f.v)>0,'Informe um valor.');D.moves.push({id:id(),type:f.type,v:c(f.v),date:f.date,obs:f.obs})}
+};
+document.addEventListener('submit',e=>{e.preventDefault();const k=e.target.dataset.f,f=Object.fromEntries(new FormData(e.target));if(k=='ai')return readPdf(e.target);change(()=>{actions[k](f);if(k=='conf')draft=null})});
+document.querySelectorAll('[data-tab]').forEach(b=>b.onclick=()=>{tab=b.dataset.tab;msg('');render()});
+document.getElementById('undo').onclick=()=>{if(!prev)return msg('Nada para desfazer.');D=JSON.parse(prev);prev=null;save();render();msg('Último lançamento desfeito.')};
+document.getElementById('exp').onclick=()=>{const a=document.createElement('a');a.href=URL.createObjectURL(new Blob([JSON.stringify(D)],{type:'application/json'}));a.download='backup-livia-'+hoje()+'.json';a.click()};
+document.getElementById('imp').onchange=async e=>{try{const n=JSON.parse(await e.target.files[0].text());need(n.products&&n.sales&&n.purchases&&n.moves&&n.clients,'');change(()=>D=n)}catch(x){msg('Arquivo de backup inválido.')}};
+document.getElementById('wipe').textContent=MODE=='teste'?'Apagar testes':'Apagar tudo (real)';
+document.getElementById('wipe').onclick=()=>{if(MODE=='real'){if(prompt('Você está no modo REAL. Isto apaga TODOS os dados reais. Digite APAGAR para continuar:')!=='APAGAR')return}else if(!confirm('Apagar todos os dados de TESTE?'))return;document.getElementById('exp').click();draft=null;change(()=>D={products:[],purchases:[],sales:[],moves:[],clients:[],uses:[],cats:[]})};
+document.getElementById('mode').textContent='Modo: '+(MODE=='teste'?'TESTE':'REAL')+' (trocar)';
+document.getElementById('mode').onclick=()=>{try{localStorage.setItem('livia-mode',MODE=='teste'?'real':'teste')}catch(e){}location.reload()};
+if(MODE=='teste')document.getElementById('ban').innerHTML='<div class="banner">MODO DE TESTES: nada aqui vale como dado real.</div>';
+render();
+</script></body></html>
